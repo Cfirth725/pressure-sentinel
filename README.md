@@ -21,3 +21,8 @@ A lightweight, Go-based microservice designed for the **Raspberry Pi** to monito
 ├── .gitignore         # Prevents PII and binaries from being tracked
 ├── go.mod             # Go module dependencies
 └── baro_guard.db      # Local SQLite storage (excluded from Git)
+
+### ⚙️ Installation & Deployment
+1. **Build:** `go build -o pressure-sentinel`
+2. **Configure:** Add `Environment=` variables to the `/etc/systemd/system/pressure-sentinel.service` file.
+3. **Deploy:** ```bash sudo systemctl daemon-reload sudo systemctl enable pressure-sentinel sudo systemctl start pressure-sentinel
