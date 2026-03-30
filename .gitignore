@@ -1,0 +1,10 @@
+# Binaries
+pressure-sentinel
+
+# Data
+*.db
+*.csv
+
+# OS metadata
+.DS_Store
+.env

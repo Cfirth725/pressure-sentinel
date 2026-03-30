@@ -1,0 +1,235 @@
+package main
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"net/http"
+	"time"
+	"os"
+	"os/exec"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+var (
+    Lat string
+    Lon string
+    OWMKey string
+)
+
+const (
+	DBPath        = "./baro_guard.db"
+	HpaToInhgRate = 0.029529983
+	
+	// OpenWeatherMap Fallback Config
+	OWMUrl = "https://api.openweathermap.org/data/2.5/weather?lat=%s&lon=%s&appid=%s&units=standard"
+)
+
+// --- Structs ---
+
+type StatusResponse struct {
+	CurrentInHg  float64 `json:"current_inhg"`
+	Trend        float64 `json:"trend_per_hour"`
+	WarningLevel string  `json:"warning_level"`
+	Timestamp    string  `json:"timestamp"`
+}
+
+type OpenMeteoResponse struct {
+	Current struct {
+		SurfacePressure float64 `json:"surface_pressure"`
+	} `json:"current"`
+}
+
+type OWMResponse struct {
+	Main struct {
+		Pressure float64 `json:"pressure"` 
+	} `json:"main"`
+}
+
+// --- Main Execution ---
+
+func main() {
+	// 1. Fetch secrets from the environment
+    Lat = os.Getenv("OWM_LAT")
+    Lon = os.Getenv("OWM_LON")
+    OWMKey = os.Getenv("OWM_KEY")
+
+    // 2. Safety Check
+    if Lat == "" || Lon == "" || OWMKey == "" {
+        log.Fatal("Error: OWM_LAT, OWM_LON, or OWM_KEY environment variables are not set.")
+    }
+
+	//Current Code
+	db, err := sql.Open("sqlite3", DBPath)
+	if err != nil {
+		log.Fatalf("Fatal DB error on startup: %v", err)
+	}
+	defer db.Close()
+
+	// Initialize Table
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS pressure_log (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, 
+		timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, 
+		hpa REAL, 
+		inhg REAL
+	)`)
+	if err != nil {
+		log.Fatalf("Failed to initialize database schema: %v", err)
+	}
+	
+	// Start the background worker
+	go func() {
+		// Log immediately on startup so we don't wait an hour for the first reading
+		fetchAndLog(db) 
+		
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
+		
+		for range ticker.C {
+			fetchAndLog(db)
+		}
+	}()
+
+	// JSON endpoint for Obsidian dataviewjs
+	http.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		status := getStatus(db)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(status)
+	})
+
+	log.Println("Barometric Guard running on :8085...")
+	log.Fatal(http.ListenAndServe(":8085", nil))
+}
+
+// --- Data Fetching & Storage ---
+
+func fetchAndLog(db *sql.DB) {
+	var hpa float64
+	var err error
+
+	// 1. Primary Attempt: Open-Meteo
+	hpa, err = fetchOpenMeteo()
+	
+	// 2. Fallback Attempt: OpenWeatherMap
+	if err != nil {
+		log.Printf("Primary source failed: %v. Attempting OpenWeatherMap fallback...", err)
+		hpa, err = fetchOWM()
+		if err != nil {
+			log.Printf("CRITICAL: Both weather providers failed: %v", err)
+			return // Exit if both fail to prevent logging zero values
+		}
+	}
+
+	// 3. Process and Store
+	inhg := hpa * HpaToInhgRate
+	_, err = db.Exec("INSERT INTO pressure_log (hpa, inhg) VALUES (?, ?)", hpa, inhg)
+	if err != nil {
+		log.Printf("DB Insert Error: %v", err)
+	} else {
+		log.Printf("Successfully logged pressure: %.2f hPa (%.2f inHg)", hpa, inhg)
+	
+		// --- 4. AUTO-EXPORT TO OBSIDIAN ---
+        // Only runs if the DB insert was successful
+        log.Println("Exporting fresh 24-hour history to Obsidian CSV...")
+
+        // Using sh -c to allow the > redirection to work
+        exportCmd := exec.Command("sh", "-c", "sqlite3 -header -csv /home/pi/projects/pressure-sentinel/baro_guard.db \"SELECT timestamp, inhg FROM pressure_log ORDER BY timestamp DESC LIMIT 24;\" > '/home/pi/obsidian-vault/milford-obsidian/Obsidian Notes/pressure_history.csv'")
+
+        if exportErr := exportCmd.Run(); exportErr != nil {
+            log.Printf("CSV Export Error: %v", exportErr)
+        } else {
+            log.Println("Obsidian CSV updated successfully.")
+        }
+	}
+}
+
+func fetchOpenMeteo() (float64, error) {
+	url := fmt.Sprintf("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s&current=surface_pressure", Lat, Lon)
+	// log.Printf("DEBUG: Requesting URL: %s", url) // Add this!
+	resp, err := http.Get(url)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("Open-Meteo returned status: %d", resp.StatusCode)
+	}
+
+	var data OpenMeteoResponse
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return 0, err
+	}
+	return data.Current.SurfacePressure, nil
+}
+
+func fetchOWM() (float64, error) {
+	url := fmt.Sprintf(OWMUrl, Lat, Lon, OWMKey)
+	resp, err := http.Get(url)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("OWM returned status: %d", resp.StatusCode)
+	}
+
+	var data OWMResponse
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return 0, err
+	}
+	return data.Main.Pressure, nil
+}
+
+// --- Logic & Analysis ---
+
+func getStatus(db *sql.DB) StatusResponse {
+	var currentInHg float64
+	var currentTs time.Time
+	
+	// Get latest reading
+	err := db.QueryRow("SELECT inhg, timestamp FROM pressure_log ORDER BY timestamp DESC LIMIT 1").Scan(&currentInHg, &currentTs)
+	if err != nil {
+		// Handle case where DB is completely empty
+		return StatusResponse{WarningLevel: "Initializing/No Data"}
+	}
+
+	// Graceful Delta Logic: Find closest record to 3 hours ago within a 4-hour window
+	var pastInHg float64
+	var pastTs time.Time
+	query := `
+		SELECT inhg, timestamp FROM pressure_log 
+		WHERE timestamp >= datetime('now', '-4 hours') 
+		AND timestamp <= datetime('now', '-2 hours')
+		ORDER BY ABS(strftime('%s', timestamp) - strftime('%s', datetime('now', '-3 hours'))) 
+		LIMIT 1`
+	
+	err = db.QueryRow(query).Scan(&pastInHg, &pastTs)
+	
+	trend := 0.0
+	warning := "Stable"
+
+	if err == nil {
+		hoursDiff := currentTs.Sub(pastTs).Hours()
+		if hoursDiff > 0 {
+			trend = (currentInHg - pastInHg) / hoursDiff
+		}
+	}
+
+	absTrend := math.Abs(trend)
+	if absTrend >= 0.06 {
+		warning = "ALERT"
+	} else if absTrend >= 0.03 {
+		warning = "Warning"
+	}
+
+	return StatusResponse{
+		CurrentInHg:  math.Round(currentInHg*100) / 100,
+		Trend:        math.Round(trend*1000) / 1000,
+		WarningLevel: warning,
+		Timestamp:    currentTs.Format(time.RFC3339),
+	}
+}
