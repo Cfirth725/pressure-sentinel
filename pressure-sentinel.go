@@ -30,21 +30,26 @@ const (
 // --- Structs ---
 
 type StatusResponse struct {
+	CurrentHpa   float64 `json:"current_hpa"`
 	CurrentInHg  float64 `json:"current_inhg"`
+	WeatherDesc  string  `json:"weather_desc"`
 	Trend        float64 `json:"trend_per_hour"`
 	WarningLevel string  `json:"warning_level"`
 	Timestamp    string  `json:"timestamp"`
 }
 
 type OpenMeteoResponse struct {
+	// Open-Meteo puts 'current' data in a nested object
 	Current struct {
 		SurfacePressure float64 `json:"surface_pressure"`
+		WeatherCode     int     `json:"weather_code"`
 	} `json:"current"`
 }
 
 type OWMResponse struct {
 	Main struct {
-		Pressure float64 `json:"pressure"` 
+		Pressure float64 `json:"pressure"`
+		WeatherCode     int     `json:"weather_code"` 
 	} `json:"main"`
 }
 
@@ -73,7 +78,8 @@ func main() {
 		id INTEGER PRIMARY KEY AUTOINCREMENT, 
 		timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, 
 		hpa REAL, 
-		inhg REAL
+		inhg REAL,
+		weather_desc TEXT
 	)`)
 	if err != nil {
 		log.Fatalf("Failed to initialize database schema: %v", err)
@@ -107,12 +113,15 @@ func main() {
 
 func fetchAndLog(db *sql.DB) {
 	var hpa float64
+	var wmoCode int
 	var err error
 
 	// 1. Primary Attempt: Open-Meteo
-	hpa, err = fetchOpenMeteo()
-	
-	// 2. Fallback Attempt: OpenWeatherMap
+	hpa, wmoCode, err = fetchOpenMeteo()
+
+	// 2. Map WMO to String
+    weatherDesc := getWmoDesc(wmoCode)
+	// 3. Fallback Attempt: OpenWeatherMap
 	if err != nil {
 		log.Printf("Primary source failed: %v. Attempting OpenWeatherMap fallback...", err)
 		hpa, err = fetchOWM()
@@ -122,15 +131,15 @@ func fetchAndLog(db *sql.DB) {
 		}
 	}
 
-	// 3. Process and Store
+	// 4. Process and Store
 	inhg := hpa * HpaToInhgRate
-	_, err = db.Exec("INSERT INTO pressure_log (hpa, inhg) VALUES (?, ?)", hpa, inhg)
+	_, err = db.Exec("INSERT INTO pressure_log (hpa, inhg, weather_desc) VALUES (?, ?, ?)", hpa, inhg, weatherDesc)
 	if err != nil {
 		log.Printf("DB Insert Error: %v", err)
 	} else {
-		log.Printf("Successfully logged pressure: %.2f hPa (%.2f inHg)", hpa, inhg)
+		log.Printf("Successfully logged pressure: %.2f hPa (%.2f inHgg) | Condition: %s", hpa, inhg, weatherDesc)
 	
-		// --- 4. AUTO-EXPORT TO OBSIDIAN ---
+		// --- 5. AUTO-EXPORT TO OBSIDIAN ---
         // Only runs if the DB insert was successful
         log.Println("Exporting fresh 24-hour history to Obsidian CSV...")
 
@@ -145,24 +154,23 @@ func fetchAndLog(db *sql.DB) {
 	}
 }
 
-func fetchOpenMeteo() (float64, error) {
+func fetchOpenMeteo() (float64, int, error) {
 	url := fmt.Sprintf("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s&current=surface_pressure", Lat, Lon)
-	// log.Printf("DEBUG: Requesting URL: %s", url) // Add this!
 	resp, err := http.Get(url)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("Open-Meteo returned status: %d", resp.StatusCode)
+		return 0, 0, fmt.Errorf("Open-Meteo returned status: %d", resp.StatusCode)
 	}
 
 	var data OpenMeteoResponse
 	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return data.Current.SurfacePressure, nil
+	return data.Current.SurfacePressure, data.Current.WeatherCode, nil
 }
 
 func fetchOWM() (float64, error) {
@@ -232,4 +240,26 @@ func getStatus(db *sql.DB) StatusResponse {
 		WarningLevel: warning,
 		Timestamp:    currentTs.Format(time.RFC3339),
 	}
+}
+
+// --- Weather Codes Interpreter  ---
+func getWmoDesc(code int) string {
+    switch code {
+    case 0:
+        return "Clear Sky"
+    case 1, 2, 3:
+        return "Mainly Clear/Partly Cloudy"
+    case 45, 48:
+        return "Fog"
+    case 51, 53, 55:
+        return "Drizzle"
+    case 61, 63, 65:
+        return "Rain"
+    case 71, 73, 75:
+        return "Snow"
+    case 95, 96, 99:
+        return "Thunderstorm"
+    default:
+        return "Unknown"
+    }
 }
