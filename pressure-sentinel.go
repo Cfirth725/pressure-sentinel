@@ -84,9 +84,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to initialize database schema: %v", err)
 	}
-	
+
 	// Start the background worker
-	go func() {
 // 1. Log immediately on startup
     fetchAndLog(db) 
     
@@ -153,7 +152,7 @@ func fetchAndLog(db *sql.DB) {
 
         // Using sh -c to allow the > redirection to work
         // Update the SQL query inside your exec.Command:
-		exportCmd := exec.Command("sh", "-c", "sqlite3 -header -csv /home/pi/projects/pressure-sentinel/baro_guard.db \"SELECT timestamp, inhg, weather_desc FROM pressure_log ORDER BY timestamp DESC LIMIT 24;\" > '/home/pi/obsidian-vault/milford-obsidian/Obsidian Notes/pressure_history.csv'")
+		exportCmd := exec.Command("sh", "-c", "sqlite3 -header -csv /home/pi/projects/pressure-sentinel/baro_guard.db \"SELECT timestamp, hpa, inhg, weather_desc FROM pressure_log ORDER BY timestamp DESC LIMIT 24;\" > '/home/pi/obsidian-vault/milford-obsidian/Obsidian Notes/pressure_history.csv'")
 
         if exportErr := exportCmd.Run(); exportErr != nil {
             log.Printf("CSV Export Error: %v", exportErr)
