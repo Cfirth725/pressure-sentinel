@@ -105,7 +105,7 @@ func main() {
         fetchAndLog(db)
     }
 
-	// JSON endpoint for Obsidian dataviewjs
+	// JSON endpoint for Obsidian dataviewjs.
 	http.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
 		status := getStatus(db)
 		w.Header().Set("Content-Type", "application/json")
