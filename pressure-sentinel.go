@@ -87,16 +87,24 @@ func main() {
 	
 	// Start the background worker
 	go func() {
-		// Log immediately on startup so we don't wait an hour for the first reading
-		fetchAndLog(db) 
-		
-		ticker := time.NewTicker(1 * time.Hour)
-		defer ticker.Stop()
-		
-		for range ticker.C {
-			fetchAndLog(db)
-		}
-	}()
+// 1. Log immediately on startup
+    fetchAndLog(db) 
+    
+    for {
+        // 2. Calculate the "Gap" to the next whole hour
+        now := time.Now()
+        // Truncate drops the minutes/seconds, Add moves it forward 1 hour
+        nextHour := now.Truncate(time.Hour).Add(time.Hour)
+        sleepDuration := time.Until(nextHour)
+        
+        log.Printf("Next log scheduled for %s (Sleeping for %v)", nextHour.Format("15:04:05"), sleepDuration)
+        
+        // 3. Wait until the clock strikes :00
+        time.Sleep(sleepDuration)
+        
+        // 4. Execute the task
+        fetchAndLog(db)
+    }
 
 	// JSON endpoint for Obsidian dataviewjs
 	http.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +152,8 @@ func fetchAndLog(db *sql.DB) {
         log.Println("Exporting fresh 24-hour history to Obsidian CSV...")
 
         // Using sh -c to allow the > redirection to work
-        exportCmd := exec.Command("sh", "-c", "sqlite3 -header -csv /home/pi/projects/pressure-sentinel/baro_guard.db \"SELECT timestamp, inhg FROM pressure_log ORDER BY timestamp DESC LIMIT 24;\" > '/home/pi/obsidian-vault/milford-obsidian/Obsidian Notes/pressure_history.csv'")
+        // Update the SQL query inside your exec.Command:
+		exportCmd := exec.Command("sh", "-c", "sqlite3 -header -csv /home/pi/projects/pressure-sentinel/baro_guard.db \"SELECT timestamp, inhg, weather_desc FROM pressure_log ORDER BY timestamp DESC LIMIT 24;\" > '/home/pi/obsidian-vault/milford-obsidian/Obsidian Notes/pressure_history.csv'")
 
         if exportErr := exportCmd.Run(); exportErr != nil {
             log.Printf("CSV Export Error: %v", exportErr)
