@@ -1,0 +1,11 @@
+services:
+  pressure-sentinel:
+    build: .
+    container_name: pressure-sentinel
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${PORT}:${PORT}"
+    volumes:
+      - ./data:/app/data
