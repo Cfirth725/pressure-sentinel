@@ -1,9 +1,24 @@
 # Binaries
 pressure-sentinel
+*.exe
+*.bin
 
 # Data
 *.db
+*.db-shm
+*.db-wal
 *.csv
+*.txt
 
-# OS metadata
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+
+# OS & Editor metadata
 .DS_Store
+.vscode/
+.idea/
+
+# Ignore local SQLite data directories
+data/

@@ -1,0 +1,23 @@
+# Secrets & Config
+.env
+.env.*
+
+# Data & Databases
+data/
+*.db
+*.db-shm
+*.db-wal
+*.csv
+*.txt
+
+# Build Artifacts
+pressure-sentinel
+*.exe
+*.bin
+
+# Metadata, Editors & History
+.git
+.obsidian/
+.vscode/
+.idea/
+.DS_Store
